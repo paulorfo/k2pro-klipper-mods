@@ -36,6 +36,7 @@ STATE_DIR="/mnt/UDISK/k2mods"
 MOONRAKER="${K2MODS_MOONRAKER:-http://127.0.0.1:7125}"
 CRONTAB="${K2MODS_CRONTAB:-/etc/crontabs/root}"
 MOONRAKER_COMPONENTS="${K2MODS_MR_COMPONENTS:-/mnt/UDISK/moonraker/moonraker/components}"
+KLIPPER_EXTRAS="${K2MODS_KLIPPER_EXTRAS:-/usr/share/klipper/klippy/extras}"   # Creality's compiled CFS module lives here
 
 DRY_RUN=0; YES=0; FORCE=0; NO_RESTART=0; ACTION=""; MODS_ARG=""; BACKUP_ARG=""
 
@@ -102,15 +103,28 @@ mod_status() {
   esac
 }
 is_experimental() { [ "$(mod_status "$1")" = "EXPERIMENTAL" ]; }
-mod_parts() {   # internal parts each module needs
+mod_parts() {   # internal parts each module cannot work without
   case "$1" in
-    chamber|keep-filament) echo "_end-print";;
+    keep-filament) echo "_end-print";;
     z-offset)    echo "_end-print _variables";;
     spoolman)    echo "_tools _variables";;
-    cfs-slots)   echo "_start-print";;
-    switch-slot) echo "_start-print _tools";;
-    ext-spool)   echo "_start-print _tools";;
+    switch-slot) echo "_tools";;
+    ext-spool)   echo "_tools";;
     ext-unload)  echo "_variables";;
+  esac
+}
+mod_opt_parts() {   # internal parts that only add one feature: the module still installs without them
+  case "$1" in
+    chamber)   echo "_end-print";;
+    cfs-slots) echo "_start-print";;
+    ext-spool) echo "_start-print";;
+  esac
+}
+opt_part_desc() {   # opt_part_desc MODULE PART -> what is lost without the part
+  case "$1:$2" in
+    chamber:_end-print)     echo "the heat extraction after a hot-chamber print (CHAMBER_GUARD and CHAMBER_COOL still work)";;
+    cfs-slots:_start-print) echo "keeping your slot choice when a print is started from the printer screen (starts from Fluidd/Mainsail/slicer keep it)";;
+    ext-spool:_start-print) echo "switching the CFS off by itself when it is unplugged at print start";;
   esac
 }
 mod_needs() {   # other modules each module needs
@@ -238,6 +252,15 @@ check_mod() {
       cfg_has_section "[temperature_fan chamber_fan]" || { CHECK_MSG="no [temperature_fan chamber_fan]"; return 1; } ;;
     cfs-slots|switch-slot|spoolman|ext-spool|resume-guard|purge-300)
       cfg_has_section "[box]" || { CHECK_MSG="no CFS ([box] section) found"; return 1; } ;;
+  esac
+  # CFS commands/options must exist in YOUR firmware's compiled box module
+  case "$1" in
+    purge-300)   fw_has diff_material_type_min_flush_len strict || { CHECK_MSG="$FW_MSG"; return 1; } ;;
+    cfs-slots)   fw_has BOX_MODIFY_TN || { CHECK_MSG="$FW_MSG"; return 1; } ;;
+    switch-slot) fw_has BOX_MODIFY_TN && fw_has BOX_ERROR_CLEAR || { CHECK_MSG="$FW_MSG"; return 1; } ;;
+    ext-spool)   fw_has BOX_ENABLE_CFS_PRINT || { CHECK_MSG="$FW_MSG"; return 1; } ;;
+  esac
+  case "$1" in
     z-offset)
       cfg_has_section "[gcode_macro _KAMP_State]" || { CHECK_MSG="needs KAMP-K2 (Helper Script); _KAMP_State not found"; return 1; }
       fp_ok "$KAMP_PURGE_CFG" "[gcode_macro G92]" "$FP_KAMP_G92" || { CHECK_MSG="KAMP-K2 G92 differs from the tested version"; return 1; } ;;
@@ -252,12 +275,24 @@ check_mod() {
     ext-unload)    fp_ok "$MACRO_CFG" "[gcode_macro QUIT_MATERIAL]" "$FP_QUIT_MATERIAL" || { CHECK_MSG="your QUIT_MATERIAL differs from firmware $TESTED_FW"; return 1; } ;;
     wait-temp-fix) fp_ok "$MACRO_CFG" "[delayed_gcode wait_temp]" "$FP_WAIT_TEMP" || { CHECK_MSG="your wait_temp differs from firmware $TESTED_FW"; return 1; } ;;
   esac
-  for _p in $(mod_parts "$1"); do
-    case "$_p" in
-      _end-print) fp_ok "$MACRO_CFG" "[gcode_macro END_PRINT]" "$FP_END_PRINT" || { CHECK_MSG="your END_PRINT differs from firmware $TESTED_FW"; return 1; } ;;
-      _start-print) start_print_kind || { CHECK_MSG="your START_PRINT differs from firmware $TESTED_FW (with or without KAMP-K2)"; return 1; } ;;
-    esac
-  done
+  for _p in $(mod_parts "$1"); do part_ok "$_p" || return 1; done
+  return 0
+}
+FW_MSG=""
+fw_has() {   # fw_has WORD [strict] -> 0 when Creality's box module knows WORD. Module not found: ok, unless strict
+  _so="$(ls "$KLIPPER_EXTRAS"/box_wrapper*.so 2>/dev/null | head -n 1)"
+  if [ -z "$_so" ]; then
+    FW_MSG="cannot find Creality's box module in $KLIPPER_EXTRAS to check that your firmware supports $1"
+    [ "$2" = strict ] && return 1 || return 0
+  fi
+  grep -q "$1" "$_so" 2>/dev/null && return 0
+  FW_MSG="your firmware does not have $1 (older firmware?)"; return 1
+}
+part_ok() {   # part_ok PART -> 0 when the stock macro it overrides is the tested one; CHECK_MSG = reason
+  case "$1" in
+    _end-print) fp_ok "$MACRO_CFG" "[gcode_macro END_PRINT]" "$FP_END_PRINT" || { CHECK_MSG="your END_PRINT differs from firmware $TESTED_FW"; return 1; } ;;
+    _start-print) start_print_kind || { CHECK_MSG="your START_PRINT differs from firmware $TESTED_FW (with or without KAMP-K2)"; return 1; } ;;
+  esac
   return 0
 }
 fp_ok() {   # fp_ok FILE HEADER EXPECTED
@@ -354,11 +389,17 @@ resolve_selection() {   # $1 = wanted modules -> SEL (with needed modules), PART
   for _m in $SEL; do for _n in $(mod_needs "$_m"); do
     in_list "$_n" "$SEL" || { SEL="$(echo " $SEL " | sed "s/ $_m / /")"; warn "skip $_m: $_n cannot be installed"; }
   done; done
-  PARTS="core"
+  PARTS="core"; LIMITED=""
   for _p in _variables _end-print _start-print _tools; do
     for _m in $SEL; do in_list "$_p" "$(mod_parts "$_m")" && { PARTS="$PARTS $_p"; break; }; done
   done
-  SEL="$(echo $SEL)"
+  for _m in $SEL; do for _p in $(mod_opt_parts "$_m"); do
+    in_list "$_p" "$PARTS" && continue
+    if part_ok "$_p"; then PARTS="$PARTS $_p"
+    else LIMITED="$LIMITED $_m"; warn "$_m: installed WITHOUT $(opt_part_desc "$_m" "$_p"). Reason: $CHECK_MSG"; fi
+  done; done
+  _ordered="core"; for _p in _variables _end-print _start-print _tools; do in_list "$_p" "$PARTS" && _ordered="$_ordered $_p"; done
+  PARTS="$_ordered"; SEL="$(echo $SEL)"
 }
 
 has_save_variables_elsewhere() {
@@ -383,9 +424,10 @@ do_install() {
   say "  modules: $SEL"
   say "  internal parts: $PARTS"
   [ -n "$SKIPPED" ] && say "  skipped: $SKIPPED"
+  [ -n "$LIMITED" ] && say "  installed with one feature less (see above):$LIMITED"
   _exp=""; for _m in $SEL; do is_experimental "$_m" && _exp="$_exp $_m"; done
   [ -n "$_exp" ] && warn "EXPERIMENTAL modules selected:$_exp. Not fully tested on a printer: stay next to the printer the first time."
-  [ "$FW" != "$TESTED_FW" ] && warn "firmware is $FW, k2mods was tested on $TESTED_FW (the macro fingerprints above still passed)"
+  [ "$FW" != "$TESTED_FW" ] && warn "firmware is $FW, k2mods was tested on $TESTED_FW. Only modules whose checks passed are installed (see above)."
   [ "$DRY_RUN" = 1 ] || ask_yes "Back up the config and install?" || { say "Nothing changed."; return 1; }
 
   # build everything in a staging folder first
@@ -502,6 +544,31 @@ do_status() {
   say "installed: ${_i:-none}"
   grep -qF '[include k2mods.cfg]' "$PRINTER_CFG" && say "printer.cfg include: yes" || say "printer.cfg include: no"
   _n="$(ls -1 "$BACKUP_DIR"/config-*.tar.gz 2>/dev/null | wc -l)"; say "backups: $_n in $BACKUP_DIR"
+  say ""
+  say "${B}Compatibility report${N} (paste this in a GitHub issue to ask for support of your printer)"
+  say "  model: $(printer_model)   firmware: $FW   KAMP-K2: $(cfg_has_section "[gcode_macro _KAMP_State]" && echo yes || echo no)   CFS: $(cfg_has_section "[box]" && echo yes || echo no)   chamber heater: $(cfg_has_section "[heater_generic chamber_heater]" && echo yes || echo no)"
+  _caps=""; for _w in BOX_MODIFY_TN BOX_ERROR_CLEAR BOX_ENABLE_CFS_PRINT diff_material_type_min_flush_len; do
+    if fw_has "$_w" strict; then _caps="$_caps $_w=yes"; else case "$FW_MSG" in cannot*) _caps="$_caps $_w=?";; *) _caps="$_caps $_w=no";; esac; fi
+  done
+  say "  CFS firmware:$_caps"
+  for _x in "END_PRINT|[gcode_macro END_PRINT]|$FP_END_PRINT|$MACRO_CFG" \
+            "START_PRINT|[gcode_macro START_PRINT]|$FP_START_PRINT_KAMP $FP_START_PRINT_STOCK|$MACRO_CFG" \
+            "RESUME|[gcode_macro RESUME]|$FP_RESUME|$MACRO_CFG" \
+            "RESUME_EXTERNAL|[gcode_macro RESUME_EXTERNAL]|$FP_RESUME_EXTERNAL|$MACRO_CFG" \
+            "QUIT_MATERIAL|[gcode_macro QUIT_MATERIAL]|$FP_QUIT_MATERIAL|$MACRO_CFG" \
+            "wait_temp|[delayed_gcode wait_temp]|$FP_WAIT_TEMP|$MACRO_CFG" \
+            "KAMP G92|[gcode_macro G92]|$FP_KAMP_G92|$KAMP_PURGE_CFG"; do
+    _name="${_x%%|*}"; _r="${_x#*|}"; _hdr="${_r%%|*}"; _r="${_r#*|}"; _exp="${_r%%|*}"; _file="${_r#*|}"
+    _fp="$(section_fp "$_file" "$_hdr")"
+    if [ "$_fp" = "$FP_EMPTY" ]; then _res="not found"; elif in_list "$_fp" "$_exp"; then _res="same as tested"; else _res="DIFFERENT"; fi
+    printf '  %-16s %-15s %s\n' "$_name" "$_res" "$_fp"
+  done
+}
+printer_model() {   # model code + size from the first lines of printer.cfg (e.g. "F012 300*300*300")
+  _code="$(sed -n '1,5p' "$PRINTER_CFG" | sed -n 's/^# *\(F0[0-9][0-9]\).*/\1/p' | head -n 1)"
+  _size="$(sed -n '1,5p' "$PRINTER_CFG" | sed -n 's/^# *Printer_size: *//p' | head -n 1)"
+  case "$_code" in F012) _name="K2 Pro";; F008) _name="K2 Plus";; *) _name="";; esac
+  echo "${_code:-unknown}${_name:+ ($_name)} ${_size}"
 }
 
 # ----------------------------------------------------------------------------- menu
