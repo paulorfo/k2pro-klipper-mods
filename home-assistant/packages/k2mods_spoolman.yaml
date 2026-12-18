@@ -1,0 +1,77 @@
+# =============================================================================
+# k2mods_spoolman.yaml - Home Assistant package for the k2mods spoolman module
+#
+# Idea: the spool LOCATION in Spoolman says what is loaded in the K2:
+#   "Slot 1".."Slot 4" = CFS slots (left to right), "Ext" = external spool,
+#   anything else (e.g. "Shelf") = not in the printer.
+# Two spools with the same location: the highest spool id wins.
+#
+# Before you use it, replace:
+#   SPOOLMAN_URL   e.g. http://192.168.1.20:7912   (your Spoolman server)
+#   PRINTER_IP     e.g. 192.168.1.30               (your K2, Moonraker port 7125)
+#
+# Install: put this file in /config/packages/ (enable packages in
+# configuration.yaml:  homeassistant: packages: !include_dir_named packages),
+# check the configuration, restart Home Assistant.
+#
+# Sensors:
+#   sensor.k2_spoolman_slots  "S1=<id> S2=<id> S3=<id> S4=<id> EXT=<id>" (0 = empty)
+#                             -> blueprint "k2mods - Spoolman slots sync"
+#   sensor.k2_slot_labels     "Slot 1|Slot 2|Slot 3|Slot 4|Ext" as "material name"
+#                             -> blueprint "k2mods - External spool temperature"
+#   sensor.k2_cfs_map         remapped slots, e.g. "T1B>T1D", or "none"
+#                             -> blueprint "k2mods - Spoolman follows CFS swap"
+# =============================================================================
+
+rest:
+  - resource: SPOOLMAN_URL/api/v1/spool?allow_archived=false   # active spools only
+    scan_interval: 30
+    sensor:
+      - name: "K2 Spoolman Slots"
+        unique_id: k2_spoolman_slots
+        icon: mdi:printer-3d-nozzle
+        value_template: >-
+          {%- set ns = namespace(s1=0, s2=0, s3=0, s4=0, ext=0) -%}
+          {%- for s in value_json -%}
+            {%- set loc = (s.location or '') | lower | replace(' ', '') -%}
+            {%- if loc == 'slot1' -%}{%- set ns.s1 = [ns.s1, s.id] | max -%}
+            {%- elif loc == 'slot2' -%}{%- set ns.s2 = [ns.s2, s.id] | max -%}
+            {%- elif loc == 'slot3' -%}{%- set ns.s3 = [ns.s3, s.id] | max -%}
+            {%- elif loc == 'slot4' -%}{%- set ns.s4 = [ns.s4, s.id] | max -%}
+            {%- elif loc in ['ext', 'external'] -%}{%- set ns.ext = [ns.ext, s.id] | max -%}
+            {%- endif -%}
+          {%- endfor -%}
+          S1={{ ns.s1 }} S2={{ ns.s2 }} S3={{ ns.s3 }} S4={{ ns.s4 }} EXT={{ ns.ext }}
+      - name: "K2 Slot Labels"
+        unique_id: k2_slot_labels
+        icon: mdi:tray-full
+        value_template: >-
+          {%- set ns = namespace(l={'slot1': '', 'slot2': '', 'slot3': '', 'slot4': '', 'ext': ''}, best={'slot1': 0, 'slot2': 0, 'slot3': 0, 'slot4': 0, 'ext': 0}) -%}
+          {%- for s in value_json -%}
+            {%- set loc = (s.location or '') | lower | replace(' ', '') -%}
+            {%- set loc = 'ext' if loc in ['ext', 'external'] else loc -%}
+            {%- if loc in ns.l and s.id > ns.best[loc] -%}
+              {%- set ns.l = dict(ns.l, **{loc: ((s.filament.material or '') ~ ' ' ~ (s.filament.name or '')) | trim}) -%}
+              {%- set ns.best = dict(ns.best, **{loc: s.id}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ [ns.l.slot1, ns.l.slot2, ns.l.slot3, ns.l.slot4, ns.l.ext] | join('|') }}
+
+  - resource: http://PRINTER_IP:7125/printer/objects/query?box=map,T1,enable
+    scan_interval: 15
+    timeout: 5
+    sensor:
+      - name: "K2 CFS Map"
+        unique_id: k2_cfs_map
+        icon: mdi:swap-horizontal
+        value_template: >-
+          {%- set m = value_json.result.status.box.map -%}
+          {%- set ns = namespace(out=[]) -%}
+          {%- for k in m | sort -%}
+            {%- if m[k] != k -%}{%- set ns.out = ns.out + [k ~ '>' ~ m[k]] -%}{%- endif -%}
+          {%- endfor -%}
+          {{ ns.out | join(' ') if ns.out else 'none' }}
+        json_attributes_path: "$.result.status.box"
+        json_attributes:
+          - T1        # CFS 1 data; T1.filament = slot letter in the nozzle (A = Slot 1 .. D = Slot 4)
+          - enable    # 1 = CFS feeds the nozzle, 0 = external spool

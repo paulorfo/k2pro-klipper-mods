@@ -1,0 +1,64 @@
+blueprint:
+  name: k2mods - Spoolman follows CFS swap
+  description: >-
+    When a spool runs out, the CFS auto-refill can continue from another slot
+    with the same material and colour. That happens inside Creality's code,
+    without a tool change, so Moonraker keeps counting on the empty spool.
+    This automation sees the new remap (sensor.k2_cfs_map, e.g. "T1B>T1D")
+    during a print and sends _ACTIVATE_SLOT_SPOOL for that tool, which makes
+    the spool of the new slot the active one.
+    Needs: k2mods module "spoolman", the package k2mods_spoolman.yaml and the
+    Moonraker integration.
+  domain: automation
+  input:
+    printer:
+      name: Printer
+      selector:
+        device:
+          integration: moonraker
+    map_sensor:
+      name: CFS map sensor
+      default: sensor.k2_cfs_map
+      selector:
+        entity:
+          domain: sensor
+    print_state:
+      name: Print state sensor
+      description: Moonraker integration sensor that reads "printing" during a print (e.g. sensor.<printer>_current_print_state).
+      selector:
+        entity:
+          domain: sensor
+
+mode: queued
+max: 5
+
+variables:
+  print_state: !input print_state
+  tools: >-
+    {% set old = (trigger.from_state.state if trigger.from_state else '').split(' ') %}
+    {% set ns = namespace(t=[]) %}
+    {% for p in trigger.to_state.state.split(' ') %}
+      {% if '>' in p and p not in old and p[0] == 'T' and p[2] in 'ABCD' %}
+        {% set ns.t = ns.t + [(p[1] | int - 1) * 4 + 'ABCD'.index(p[2])] %}
+      {% endif %}
+    {% endfor %}
+    {{ ns.t }}
+
+triggers:
+  - trigger: state
+    entity_id: !input map_sensor
+    to: null
+
+conditions:
+  - condition: template
+    value_template: "{{ states(print_state) == 'printing' and tools | length > 0 }}"
+
+actions:
+  - repeat:
+      for_each: "{{ tools }}"
+      sequence:
+        - action: moonraker.send_gcode
+          continue_on_error: true
+          data:
+            device_id: !input printer
+            gcode: "_ACTIVATE_SLOT_SPOOL INDEX={{ repeat.item }}"

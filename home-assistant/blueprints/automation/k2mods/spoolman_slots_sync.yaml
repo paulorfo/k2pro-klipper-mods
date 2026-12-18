@@ -1,0 +1,59 @@
+blueprint:
+  name: k2mods - Spoolman slots sync
+  description: >-
+    Copies what is loaded in the K2 (spool Location in Spoolman: "Slot 1".."Slot 4",
+    "Ext") to the printer with SET_SLOT_SPOOLS, so every tool change counts filament
+    on the right spool. Runs when a location changes, when the printer becomes
+    ready and when Home Assistant starts.
+    Needs: k2mods module "spoolman", the package k2mods_spoolman.yaml and the
+    Moonraker integration (moonraker.send_gcode).
+  domain: automation
+  input:
+    printer:
+      name: Printer
+      description: The K2 device of the Moonraker integration.
+      selector:
+        device:
+          integration: moonraker
+    slots_sensor:
+      name: Spoolman slots sensor
+      default: sensor.k2_spoolman_slots
+      selector:
+        entity:
+          domain: sensor
+    printer_state:
+      name: Printer state sensor
+      description: Moonraker integration sensor that reads "ready" when Klipper is up (e.g. sensor.<printer>_printer_state).
+      selector:
+        entity:
+          domain: sensor
+
+mode: queued
+max: 5
+
+variables:
+  slots_sensor: !input slots_sensor
+  printer_state: !input printer_state
+
+triggers:
+  - trigger: state
+    entity_id: !input slots_sensor
+    to: null
+  - trigger: state
+    entity_id: !input printer_state
+    to: ready
+    for:
+      seconds: 10
+  - trigger: homeassistant
+    event: start
+
+conditions:
+  - condition: template
+    value_template: "{{ states(slots_sensor).startswith('S1=') and states(printer_state) == 'ready' }}"
+
+actions:
+  - action: moonraker.send_gcode
+    continue_on_error: true
+    data:
+      device_id: !input printer
+      gcode: "SET_SLOT_SPOOLS {{ states(slots_sensor) }}"

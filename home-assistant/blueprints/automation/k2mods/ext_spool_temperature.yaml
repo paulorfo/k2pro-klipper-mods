@@ -1,0 +1,77 @@
+blueprint:
+  name: k2mods - External spool temperature
+  description: >-
+    Saves on the printer the temperature of the external spool material (the
+    Spoolman spool with Location "Ext"), so the screen Load / Retract and the
+    k2mods external unload heat to that temperature instead of the material
+    set on the printer screen. Sends EXT_SPOOL_TEMP TEMP=<temp> (kept on disk).
+    Unknown or no material = 0 = the printer uses its screen material.
+    Needs: k2mods module "ext-unload", the package k2mods_spoolman.yaml and the
+    Moonraker integration.
+  domain: automation
+  input:
+    printer:
+      name: Printer
+      selector:
+        device:
+          integration: moonraker
+    labels_sensor:
+      name: Slot labels sensor
+      default: sensor.k2_slot_labels
+      selector:
+        entity:
+          domain: sensor
+    printer_state:
+      name: Printer state sensor
+      description: Moonraker integration sensor that reads "ready" when Klipper is up.
+      selector:
+        entity:
+          domain: sensor
+    temperatures:
+      name: Temperature per material
+      description: Material type (first word of the Spoolman material, upper case) -> nozzle temperature.
+      default:
+        PLA: 220
+        PETG: 245
+        ABS: 260
+        ASA: 260
+        TPU: 230
+        PA: 270
+        PC: 270
+      selector:
+        object:
+
+mode: queued
+max: 5
+
+variables:
+  labels_sensor: !input labels_sensor
+  printer_state: !input printer_state
+  temperatures: !input temperatures
+  ext_temp: >-
+    {% set l = states(labels_sensor).split('|') %}
+    {% set m = ((l[4] if l | length > 4 else '').split(' ')[0] | upper | regex_replace('[^A-Z].*', '')) %}
+    {{ temperatures.get(m, 0) | int }}
+
+triggers:
+  - trigger: state
+    entity_id: !input labels_sensor
+    to: null
+  - trigger: state
+    entity_id: !input printer_state
+    to: ready
+    for:
+      seconds: 10
+  - trigger: homeassistant
+    event: start
+
+conditions:
+  - condition: template
+    value_template: "{{ states(printer_state) == 'ready' and '|' in states(labels_sensor) }}"
+
+actions:
+  - action: moonraker.send_gcode
+    continue_on_error: true
+    data:
+      device_id: !input printer
+      gcode: "EXT_SPOOL_TEMP TEMP={{ ext_temp }}"
