@@ -35,7 +35,10 @@ CONFIG_DIR="/mnt/UDISK/printer_data/config"
 STATE_DIR="/mnt/UDISK/k2mods"
 MOONRAKER="${K2MODS_MOONRAKER:-http://127.0.0.1:7125}"
 CRONTAB="${K2MODS_CRONTAB:-/etc/crontabs/root}"
-MOONRAKER_COMPONENTS="${K2MODS_MR_COMPONENTS:-/mnt/UDISK/moonraker/moonraker/components}"
+# Moonraker components: updatable upstream Moonraker (Helper Script) or Creality's own
+if [ -n "$K2MODS_MR_COMPONENTS" ]; then MOONRAKER_COMPONENTS="$K2MODS_MR_COMPONENTS"
+elif [ -f /mnt/UDISK/moonraker/moonraker/components/timelapse.py ]; then MOONRAKER_COMPONENTS="/mnt/UDISK/moonraker/moonraker/components"
+else MOONRAKER_COMPONENTS="/usr/share/moonraker/components"; fi
 KLIPPER_EXTRAS="${K2MODS_KLIPPER_EXTRAS:-/usr/share/klipper/klippy/extras}"   # Creality's compiled CFS module lives here
 
 DRY_RUN=0; YES=0; FORCE=0; NO_RESTART=0; ACTION=""; MODS_ARG=""; BACKUP_ARG=""
@@ -265,7 +268,7 @@ check_mod() {
       cfg_has_section "[gcode_macro _KAMP_State]" || { CHECK_MSG="needs KAMP-K2 (Helper Script); _KAMP_State not found"; return 1; }
       fp_ok "$KAMP_PURGE_CFG" "[gcode_macro G92]" "$FP_KAMP_G92" || { CHECK_MSG="KAMP-K2 G92 differs from the tested version"; return 1; } ;;
     timelapse)
-      [ -f "$MOONRAKER_COMPONENTS/timelapse.py" ] || { CHECK_MSG="moonraker-timelapse component not installed"; return 1; }
+      [ -f "$MOONRAKER_COMPONENTS/timelapse.py" ] || { CHECK_MSG="moonraker-timelapse component not installed (K2 Helper Script option 10 installs it)"; return 1; }
       grep -q '^\[timelapse\]' "$CONFIG_DIR/moonraker.conf" 2>/dev/null || { CHECK_MSG="no [timelapse] section in moonraker.conf"; return 1; }
       command -v python3 >/dev/null 2>&1 || { CHECK_MSG="python3 not found"; return 1; } ;;
   esac
@@ -420,6 +423,9 @@ do_install() {
     warn "your config already has [save_variables] ($(basename "$_sv")): k2mods uses that file"
   fi
   overlap_warnings $PARTS $_cfgmods
+  if in_list spoolman "$SEL" && ! grep -q '^\[spoolman\]' "$CONFIG_DIR/moonraker.conf" 2>/dev/null; then
+    warn "spoolman: moonraker.conf has no [spoolman] section yet. The module installs, but nothing is counted until you add it (see docs/GUIDE.md)"
+  fi
   say ""; say "${B}Plan${N}"
   say "  modules: $SEL"
   say "  internal parts: $PARTS"
@@ -567,7 +573,7 @@ do_status() {
 printer_model() {   # model code + size from the first lines of printer.cfg (e.g. "F012 300*300*300")
   _code="$(sed -n '1,5p' "$PRINTER_CFG" | sed -n 's/^# *\(F0[0-9][0-9]\).*/\1/p' | head -n 1)"
   _size="$(sed -n '1,5p' "$PRINTER_CFG" | sed -n 's/^# *Printer_size: *//p' | head -n 1)"
-  case "$_code" in F012) _name="K2 Pro";; F008) _name="K2 Plus";; *) _name="";; esac
+  case "$_code" in F012) _name="K2 Pro";; F008) _name="K2 Plus";; F021) _name="K2";; *) _name="";; esac
   echo "${_code:-unknown}${_name:+ ($_name)} ${_size}"
 }
 
@@ -597,13 +603,14 @@ menu() {
       printf ' %2d) [%s] %-14s %s (%s)\n' "$_i" "$_x" "$_m" "$(mod_desc "$_m")" "$_st"
     done
     say ""
-    say "  numbers = select/unselect (e.g. 1 2 5)   t = all tested   n = none"
+    say "  numbers = select/unselect (e.g. 1 2 5)   t = all tested   a = everything (incl. EXPERIMENTAL)   n = none"
     say "  i = install/update selected   u = uninstall all   r = restore a backup   s = status   q = quit"
     printf 'Choice: '; read -r _c || exit 0
     case "$_c" in
       q|Q) exit 0;;
       n|N) _sel="";;
       t|T) _sel="$(expand_mods tested)";;
+      a|A) _sel="$(expand_mods all)";;
       s|S) do_status;;
       i|I) [ -n "$(echo $_sel)" ] || { warn "select at least one module"; continue; }; do_install "$_sel"; exit $?;;
       u|U) do_uninstall; exit $?;;

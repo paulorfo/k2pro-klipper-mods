@@ -10,6 +10,9 @@ collected on one printer over weeks of daily use:
 - choose the CFS slot yourself, even switch slots in the middle of a print
 - a few fixes for stock firmware annoyances
 
+> **New to this? Start with the step-by-step guide: [docs/GUIDE.md](docs/GUIDE.md)**
+> (from a stock K2: root access, Helper Script, install, slicer, bed mesh, tests).
+
 Everything is a module: install only what you want, uninstall at any time.
 The installer backs up your whole config folder before it changes anything.
 
@@ -100,11 +103,11 @@ firmware: 1.1.8.3 (tested: 1.1.8.3)   printer: ready   installed: none
   ...
  13) [ ] timelapse      Creality's own timelapses listed in Fluidd (needs moonraker-timelapse) (tested on 1 printer)
 
-  numbers = select/unselect (e.g. 1 2 5)   t = all tested   n = none
+  numbers = select/unselect (e.g. 1 2 5)   t = all tested   a = everything (incl. EXPERIMENTAL)   n = none
   i = install/update selected   u = uninstall all   r = restore a backup   s = status   q = quit
 ```
 
-Type `t` (all tested modules) or the numbers you want, then `i`.
+Type `t` (all tested modules), `a` (everything, as on the original printer, EXPERIMENTAL included) or the numbers you want, then `i`.
 
 ### What install does, step by step
 
